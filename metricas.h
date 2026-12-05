@@ -3,7 +3,7 @@
 // Nos permite llamar a las funciones desde otros ficheros.
 #ifndef MEDICION_H
 #define MEDICION_H
-#endif
+
 
 #include <stdio.h>
 #include <stdint.h>
@@ -47,7 +47,11 @@ static inline int perf_abrir_l1_miss(void){
 
 
     // Argumentos (llamada al sistema, evento, pid del que hace la llamada, cualquier cpu, grupo de contadores, flags)
-    return (int)syscall(SYS_perf_event_open, &pe, 0, -1, -1, 0);
+   int fd = (int)syscall(SYS_perf_event_open, &pe, 0, -1, -1, 0);
+   if (fd <0){
+	perror("perf_event_open :(((");
+   }
+   return fd; 
 }
 
 
@@ -81,7 +85,7 @@ static inline void imprimir_estadisticas(const char *nombre,
                                          const EstadisticasHilo *est,
                                          int n_hilos, double t_total)
 {
-    printf(nombre);
+    printf("%s\n", nombre);
     printf("Tiempo total del kernel: %.6f segundos\n", t_total);
     // Formato de tabla (%6s reserva 6 caracteres, %14s reserva 14 caracteres ...)
     printf("%6s %14s %14s %16s\n", "Hilo", "t_calculo(s)", "t_extra(s)",

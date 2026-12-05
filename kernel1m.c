@@ -75,8 +75,9 @@ void spmv_csc_sequential(const CSCMatrix *mat, const double *x, double *y, Estad
     }
 
     int fd_l1_miss = perf_abrir_l1_miss();
-    double start_time = omp_get_wtime();
     perf_iniciar(fd_l1_miss);
+    double start_time = omp_get_wtime();
+  
 
     for (int j = 0; j < mat->N; j++) {
         double x_j = x[j];
@@ -91,8 +92,8 @@ void spmv_csc_sequential(const CSCMatrix *mat, const double *x, double *y, Estad
         }
     }
 
-    estadisticas -> fallos_l1 = perf_parar(fd_l1_miss);
     estadisticas -> t_calculo = omp_get_wtime() - start_time;
+    estadisticas -> fallos_l1 = perf_parar(fd_l1_miss);
     perf_cerrar(fd_l1_miss);
     estadisticas -> t_extra = 0.0; // No hay tiempo extra en este kernel
 }
@@ -125,9 +126,13 @@ void execute_benchmark(const char *filename) {
     // 1. Ejecución Secuencial
     EstadisticasHilo estadisticas; // Para almacenar las métricas
     memset(&estadisticas, 0, sizeof(estadisticas));
-    spmv_csc_sequential(mat, x, y_seq, &estadisticas);
 
-    imprimir_estadisticas("SPMV Secuencial (1 hilo):", &estadisticas, 1, estadisticas.t_calculo);
+    // ahora medimos la rutina completa (incluyendo ls iinicializacion de y
+    double inicio_total = omp_get_wtime();
+    spmv_csc_sequential(mat, x, y_seq, &estadisticas);
+    double t_total = omp_get_wtime() - inicio_total;
+
+    imprimir_estadisticas("SPMV Secuencial (1 hilo):", &estadisticas, 1, t_total);
 
     free(x);
     free(y_seq);
