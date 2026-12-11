@@ -24,8 +24,8 @@ fi
 
 export OMP_NUM_THREADS=4
 
-gcc -o kernel2opt1_$S kernel2opt1.c -lm -fopenmp -O0 -DS_PARTICION=$S
-gcc -o kernel2opt2_$S kernel2opt2.c -lm -fopenmp -O0 -DS_PARTICION=$S
+gcc -o kernel2opt1_$S kernel2opt1.c -lm -fopenmp -O0 
+gcc -o kernel2opt2_$S kernel2opt2.c -lm -fopenmp -O0 
 
 ./kernel2opt1_$S $1
 ./kernel2opt2_$S $1

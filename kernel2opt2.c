@@ -178,7 +178,7 @@ void execute_benchmark(const char *filename) {
 
     printf(" Hilos OpenMP utilizados: %d\n", n_hilos_usados);
 
-    imprimir_estadisticas("SPMV OpenMP con vectores y privado:", estadisticas,
+    imprimir_estadisticas("SPMV OpenMP con vectores y privado Optimización 2:", estadisticas,
                           n_hilos_usados, t_total);
 
     free(estadisticas);
