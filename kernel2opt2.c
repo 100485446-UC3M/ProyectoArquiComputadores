@@ -8,7 +8,10 @@
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <stdint.h>
-
+#include "metricas.h"
+#ifndef S_PARTICION
+#define S_PARTICION 1024 // Tamaño de trozo por defecto
+#endif
 
 // =================================================================
 // ESTRUCTURA DE MATRIZ CSC Y LECTURA
@@ -60,10 +63,11 @@ void free_csc_matrix(CSCMatrix *mat) {
         free(mat);
     }
 }
-
-
 // 2. SpMV OpenMP Local
-void spmv_csc_openmp_local(const CSCMatrix *mat, const double *x, double *y) {
+// Añadimos como argumentos las métricas que queremos medir y el número de hilos usados (para comparar).
+void spmv_csc_openmp_local(const CSCMatrix *mat, const double *x, double *y,
+                           EstadisticasHilo *estadisticas,
+                           int *n_hilos_usados) {
     int M = mat->M;
     int N = mat->N;
 
@@ -74,10 +78,20 @@ void spmv_csc_openmp_local(const CSCMatrix *mat, const double *x, double *y) {
 
     #pragma omp parallel
     {
+        int id = omp_get_thread_num();
+        if (id == 0) {
+            // Solo escribe el hilo 0. El llamador lee tras finalizar parallel.
+            *n_hilos_usados = omp_get_num_threads();
+        }
 
         double *y_local = (double*)calloc(M, sizeof(double));
 
-        #pragma omp for schedule(static) nowait
+        // Abrimos dentro de parallel para que cada hilo mide sus propios accesos.
+        int fd_l1_miss = perf_abrir_l1_miss();
+        perf_iniciar(fd_l1_miss);
+        double inicio_calculo = omp_get_wtime();
+
+        #pragma omp for schedule(dynamic, 512) nowait 
         for (int j = 0; j < N; j++) {
             double x_j = x[j];
             int start = mat->col_ptr[j];
@@ -91,6 +105,14 @@ void spmv_csc_openmp_local(const CSCMatrix *mat, const double *x, double *y) {
             }
         }
 
+        // nowait permite medir el trabajo de este hilo sin esperar al resto.
+        double t_calculo = omp_get_wtime() - inicio_calculo;
+        long long fallos_l1 = perf_parar(fd_l1_miss);
+        perf_cerrar(fd_l1_miss);
+
+        // El reloj arranca ANTES de critical para incluir la espera de entrada.
+        double inicio_extra = omp_get_wtime();
+
         #pragma omp critical
         {
             for (int i = 0; i < M; i++) {
@@ -98,11 +120,16 @@ void spmv_csc_openmp_local(const CSCMatrix *mat, const double *x, double *y) {
             }
         }
 
+        double t_extra = omp_get_wtime() - inicio_extra;
+
         free(y_local);
 
-     }
+        // Cada hilo escribe en su propia posicion del array de estadisticas.
+        estadisticas[id].t_calculo = t_calculo;
+        estadisticas[id].t_extra = t_extra;
+        estadisticas[id].fallos_l1 = fallos_l1;
+    }
 }
-
 
 // =================================================================
 // EVALUACIÓN DE BENCHMARK
@@ -128,11 +155,33 @@ void execute_benchmark(const char *filename) {
         x[j] = 1.0;
     }
 
+    // Reservamos una entrada para cada hilo posible del siguiente equipo.
+    EstadisticasHilo *estadisticas =
+        (EstadisticasHilo*)calloc(num_threads, sizeof(EstadisticasHilo));
 
+    // Comprobamos que calloc no devolvió NULL
+    if (estadisticas == NULL) {
+        perror("calloc estadisticas");
+        free(x);
+        free(y_seq);
+        free(y_omp);
+        free_csc_matrix(mat);
+        exit(EXIT_FAILURE);
+    }
 
+    int n_hilos_usados = 0;
+
+    double inicio_total = omp_get_wtime();
     // 2. Ejecución OpenMP Local
-    spmv_csc_openmp_local(mat, x, y_omp);
+    spmv_csc_openmp_local(mat, x, y_omp, estadisticas, &n_hilos_usados);
+    double t_total = omp_get_wtime() - inicio_total;
 
+    printf(" Hilos OpenMP utilizados: %d\n", n_hilos_usados);
+
+    imprimir_estadisticas("SPMV OpenMP con vectores y privado:", estadisticas,
+                          n_hilos_usados, t_total);
+
+    free(estadisticas);
     free(x);
     free(y_seq);
     free(y_omp);

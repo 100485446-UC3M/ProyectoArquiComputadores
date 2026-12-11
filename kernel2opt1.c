@@ -122,7 +122,7 @@ void spmv_csc_openmp_local(const CSCMatrix *mat, const double *x, double *y,
         perf_iniciar(fd_l1_miss);
         double inicio_calculo = omp_get_wtime();
 
-        // Cambiando el bucle pro limite nos permite dividir por porciones, no columnas
+        // Cambiando el bucle por limite nos permite dividir por porciones, no columnas
         #pragma omp for schedule(static) nowait
         for (int a = 0; a < n_threads; a++){
             for (int j = limite[a]; j < limite[a + 1]; j++) {
