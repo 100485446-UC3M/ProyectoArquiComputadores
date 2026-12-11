@@ -8,6 +8,7 @@
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <stdint.h>
+#include "metricas.h"
 
 // =================================================================
 // ESTRUCTURA DE MATRIZ CSC Y LECTURA
@@ -59,26 +60,36 @@ void free_csc_matrix(CSCMatrix *mat) {
         free(mat);
     }
 }
-
-
-
 // =================================================================
 // KERNELS DE MULTIPLICACIÓN MATRIZ-VECTOR CON MEDIDA POR HILO
 // =================================================================
 
 // 3. SpMV OpenMP Atomic
-void spmv_csc_openmp_atomic(const CSCMatrix *mat, const double *x, double *y) {
+
+// Incluimos también estadisticas y hilos para poder imprimir las métricas.
+void spmv_csc_openmp_atomic(const CSCMatrix *mat, const double *x, double *y,
+                            EstadisticasHilo *estadisticas,
+                            int *n_hilos_usados) {
     int M = mat->M;
     int N = mat->N;
 
-    #pragma omp parallel for schedule(static) 
+    #pragma omp parallel for schedule(static)
     for (int i = 0; i < M; i++) {
         y[i] = 0.0;
     }
 
-
     #pragma omp parallel
     {
+        int id = omp_get_thread_num();
+        if (id == 0) {
+            // Solo escribe el hilo 0. El llamador lee tras finalizar parallel.
+            *n_hilos_usados = omp_get_num_threads();
+        }
+
+        // Cada hilo abre su propio contador dentro de la region paralela.
+        int fd_l1_miss = perf_abrir_l1_miss();
+        perf_iniciar(fd_l1_miss);
+        double inicio_calculo = omp_get_wtime();
 
         #pragma omp for schedule(static) nowait
         for (int j = 0; j < N; j++) {
@@ -95,6 +106,14 @@ void spmv_csc_openmp_atomic(const CSCMatrix *mat, const double *x, double *y) {
             }
         }
 
+        // nowait evita incluir la barrera final en el tiempo de calculo.
+        double t_calculo = omp_get_wtime() - inicio_calculo;
+        long long fallos_l1 = perf_parar(fd_l1_miss);
+        perf_cerrar(fd_l1_miss);
+
+        estadisticas[id].t_calculo = t_calculo;
+        estadisticas[id].t_extra = 0.0;
+        estadisticas[id].fallos_l1 = fallos_l1;
     }
 }
 
@@ -122,9 +141,32 @@ void execute_benchmark(const char *filename) {
         x[j] = 1.0;
     }
 
-    // 3. Ejecución OpenMP Atomic
-    spmv_csc_openmp_atomic(mat, x, y_omp);
+    EstadisticasHilo *estadisticas =
+        (EstadisticasHilo*)calloc(num_threads, sizeof(EstadisticasHilo));
 
+    if (estadisticas == NULL) {
+        perror("calloc estadisticas");
+        free(x);
+        free(y_seq);
+        free(y_omp);
+        free_csc_matrix(mat);
+        exit(EXIT_FAILURE);
+    }
+
+    int n_hilos_usados = 0;
+
+    //Empezamos a medir el tiempo total
+    double inicio_total = omp_get_wtime();
+    // 3. Ejecución OpenMP Atomic
+    spmv_csc_openmp_atomic(mat, x, y_omp, estadisticas, &n_hilos_usados);
+    double t_total = omp_get_wtime() - inicio_total;
+
+    printf(" Hilos OpenMP utilizados: %d\n", n_hilos_usados);
+
+    imprimir_estadisticas("SPMV OpenMP con operaciones atomicas:", estadisticas,
+                          n_hilos_usados, t_total);
+
+    free(estadisticas);
     free(x);
     free(y_seq);
     free(y_omp);

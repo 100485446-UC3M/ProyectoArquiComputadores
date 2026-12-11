@@ -25,13 +25,6 @@ typedef struct {
     char     pad[64 - 2 * sizeof(double) - sizeof(long long)];
 } EstadisticasHilo;
 
-// Esta estructura nos permite medir el tiempo sin utilizar OpenMP
-static inline double tiempo_ahora(void){
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
-}
-
 // Esta función nos muestra la cantidad de fallos de la caché L1D
 static inline int perf_abrir_l1_miss(void){
     struct perf_event_attr pe; // Esta estrucutra está definida en perf_event.h

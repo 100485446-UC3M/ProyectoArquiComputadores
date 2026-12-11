@@ -8,19 +8,19 @@
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <stdint.h>
-#include "metricas.h"
+
 
 // =================================================================
 // ESTRUCTURA DE MATRIZ CSC Y LECTURA
 // =================================================================
 
 typedef struct {
-    int M;              // Numero de filas
-    int N;              // Numero de columnas
-    size_t nnz;         // Numero total de elementos no nulos
-    int *col_ptr;       // Tamano N + 1
-    int *row_ind;       // Tamano nnz
-    double *values;     // Tamano nnz
+    int M;              // Número de filas
+    int N;              // Número de columnas
+    size_t nnz;         // Número total de elementos no nulos
+    int *col_ptr;       // Tamaño N + 1
+    int *row_ind;       // Tamaño nnz
+    double *values;     // Tamaño nnz
 } CSCMatrix;
 
 CSCMatrix* load_csc_matrix_bin(const char *filename) {
@@ -61,18 +61,9 @@ void free_csc_matrix(CSCMatrix *mat) {
     }
 }
 
-// =================================================================
-// KERNEL3 ORIGINAL CON MEDICIONES POR HILO
-// =================================================================
 
-// t_calculo incluye el recorrido y el coste de las operaciones atomicas.
-// fallos_l1 cuenta los fallos de lectura L1D en ese mismo recorrido.
-// t_extra es cero: aqui no hay una fase de combinacion de vectores locales.
-// El tiempo total incluye la inicializacion de y, las regiones paralelas
-// y la gestion de los contadores Perf.
-void spmv_csc_openmp_atomic(const CSCMatrix *mat, const double *x, double *y,
-                            EstadisticasHilo *estadisticas,
-                            int *n_hilos_usados) {
+// 2. SpMV OpenMP Local
+void spmv_csc_openmp_local(const CSCMatrix *mat, const double *x, double *y) {
     int M = mat->M;
     int N = mat->N;
 
@@ -83,16 +74,8 @@ void spmv_csc_openmp_atomic(const CSCMatrix *mat, const double *x, double *y,
 
     #pragma omp parallel
     {
-        int id = omp_get_thread_num();
-        if (id == 0) {
-            // Solo escribe el hilo 0. El llamador lee tras finalizar parallel.
-            *n_hilos_usados = omp_get_num_threads();
-        }
 
-        // Cada hilo abre su propio contador dentro de la region paralela.
-        int fd_l1_miss = perf_abrir_l1_miss();
-        perf_iniciar(fd_l1_miss);
-        double inicio_calculo = omp_get_wtime();
+        double *y_local = (double*)calloc(M, sizeof(double));
 
         #pragma omp for schedule(static) nowait
         for (int j = 0; j < N; j++) {
@@ -103,25 +86,26 @@ void spmv_csc_openmp_atomic(const CSCMatrix *mat, const double *x, double *y,
             for (int k = start; k < end; k++) {
                 int row = mat->row_ind[k];
                 for (int l = 1; l < 100; l++) {
-                    #pragma omp atomic
-                    y[row] += mat->values[k] * x_j / l;
+                    y_local[row] += mat->values[k] * x_j / l;
                 }
             }
         }
 
-        // nowait evita incluir la barrera final en el tiempo de calculo.
-        double t_calculo = omp_get_wtime() - inicio_calculo;
-        long long fallos_l1 = perf_parar(fd_l1_miss);
-        perf_cerrar(fd_l1_miss);
+        #pragma omp critical
+        {
+            for (int i = 0; i < M; i++) {
+                y[i] += y_local[i];
+            }
+        }
 
-        estadisticas[id].t_calculo = t_calculo;
-        estadisticas[id].t_extra = 0.0;
-        estadisticas[id].fallos_l1 = fallos_l1;
-    }
+        free(y_local);
+
+     }
 }
 
+
 // =================================================================
-// EJECUCION Y PRESENTACION DE LAS MEDIDAS
+// EVALUACIÓN DE BENCHMARK
 // =================================================================
 
 void execute_benchmark(const char *filename) {
@@ -132,7 +116,7 @@ void execute_benchmark(const char *filename) {
 
     printf("=========================================================\n");
     printf(" Procesando: %s\n", filename);
-    printf(" Dimensiones: %d x %d | NNZ: %zu\n", mat->M, mat->N, mat->nnz);
+    printf(" Dimensiones: %d x %d | NNZ: %lu\n", mat->M, mat->N, mat->nnz);
     printf(" Hilos OpenMP disponibles: %d\n", num_threads);
     printf("=========================================================\n");
 
@@ -144,31 +128,11 @@ void execute_benchmark(const char *filename) {
         x[j] = 1.0;
     }
 
-    EstadisticasHilo *estadisticas =
-        (EstadisticasHilo*)calloc(num_threads, sizeof(EstadisticasHilo));
 
-    if (estadisticas == NULL) {
-        perror("calloc estadisticas");
-        free(x);
-        free(y_seq);
-        free(y_omp);
-        free_csc_matrix(mat);
-        exit(EXIT_FAILURE);
-    }
 
-    int n_hilos_usados = 0;
+    // 2. Ejecución OpenMP Local
+    spmv_csc_openmp_local(mat, x, y_omp);
 
-    // Medimos toda la rutina; cargar el archivo y preparar x quedan fuera.
-    double inicio_total = omp_get_wtime();
-    spmv_csc_openmp_atomic(mat, x, y_omp, estadisticas, &n_hilos_usados);
-    double t_total = omp_get_wtime() - inicio_total;
-
-    printf(" Hilos OpenMP utilizados: %d\n", n_hilos_usados);
-
-    imprimir_estadisticas("SPMV OpenMP con operaciones atomicas:", estadisticas,
-                          n_hilos_usados, t_total);
-
-    free(estadisticas);
     free(x);
     free(y_seq);
     free(y_omp);
@@ -176,12 +140,15 @@ void execute_benchmark(const char *filename) {
 }
 
 int main(int argc, char *argv[]) {
+    
     if (argc > 1) {
         execute_benchmark(argv[1]);
         return 0;
     }
+    else{
+        printf("\n Número de argumento incorrecto \n");
+        printf(" Uso:  ./kernel2  nombre_matriz \n\n");
+    }
 
-    printf("\n Numero de argumento incorrecto \n");
-    printf(" Uso: ./kernel3m nombre_matriz \n\n");
     return 0;
 }
